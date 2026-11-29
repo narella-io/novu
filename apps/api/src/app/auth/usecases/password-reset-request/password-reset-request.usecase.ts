@@ -4,6 +4,7 @@ import { IUserResetTokenCount, UserEntity, UserRepository } from '@novu/dal';
 import { normalizeEmail, PasswordResetFlowEnum } from '@novu/shared';
 import { differenceInHours, differenceInSeconds, parseISO } from 'date-fns';
 import { v4 as uuidv4 } from 'uuid';
+import { assertPasswordAuthEnabled } from '../password-auth-disabled';
 import { PasswordResetRequestCommand } from './password-reset-request.command';
 
 @Injectable()
@@ -18,6 +19,8 @@ export class PasswordResetRequest {
   ) {}
 
   async execute(command: PasswordResetRequestCommand): Promise<{ success: boolean }> {
+    assertPasswordAuthEnabled();
+
     const email = normalizeEmail(command.email);
     const foundUser = await this.userRepository.findByEmail(email);
     if (foundUser && foundUser.email) {

@@ -4,6 +4,7 @@ import { UserRepository } from '@novu/dal';
 import { hash } from 'bcrypt';
 import { isBefore, subDays } from 'date-fns';
 import { AuthService } from '../../services/auth.service';
+import { assertPasswordAuthEnabled } from '../password-auth-disabled';
 import { PasswordResetCommand } from './password-reset.command';
 
 @Injectable()
@@ -15,6 +16,8 @@ export class PasswordReset {
   ) {}
 
   async execute(command: PasswordResetCommand): Promise<{ token: string }> {
+    assertPasswordAuthEnabled();
+
     const user = await this.userRepository.findUserByToken(command.token);
     if (!user) {
       throw new BadRequestException('Bad token provided');
