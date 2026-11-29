@@ -3,6 +3,7 @@ import { buildUserKey, InvalidateCacheService } from '@novu/application-generic'
 import { UserRepository } from '@novu/dal';
 import { compare, hash } from 'bcrypt';
 
+import { assertPasswordAuthEnabled } from '../password-auth-disabled';
 import { UpdatePasswordCommand } from './update-password.command';
 
 @Injectable()
@@ -13,6 +14,8 @@ export class UpdatePassword {
   ) {}
 
   async execute(command: UpdatePasswordCommand) {
+    assertPasswordAuthEnabled();
+
     if (command.newPassword !== command.confirmPassword) {
       throw new BadRequestException('Passwords do not match.');
     }

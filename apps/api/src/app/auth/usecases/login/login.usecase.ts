@@ -5,6 +5,7 @@ import { normalizeEmail } from '@novu/shared';
 import bcrypt from 'bcrypt';
 import { differenceInMinutes, parseISO } from 'date-fns';
 import { AuthService } from '../../services/auth.service';
+import { assertPasswordAuthEnabled } from '../password-auth-disabled';
 import { LoginCommand } from './login.command';
 
 @Injectable()
@@ -19,6 +20,8 @@ export class Login {
   ) {}
 
   async execute(command: LoginCommand) {
+    assertPasswordAuthEnabled();
+
     const email = normalizeEmail(command.email);
     const user = await this.userRepository.findByEmail(email);
 
