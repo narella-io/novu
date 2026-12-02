@@ -62,3 +62,24 @@ both i18next call sites run only when `NOVU_ENTERPRISE=true`, which the argocd n
 not set. Reopen if NOVU_ENTERPRISE is switched on or anything calls addResourceBundle: then the
 upgrade (format -> i18next Formatter `.use()`, translations converted to v4 plural JSON) is
 real work, not an override.
+
+## Held back on purpose: tar 8 (17 node-tar advisories, High; inventory run 1554)
+
+17 of the 18 tar rows on novu-api are fixed ONLY in tar 8.0.x (GHSA-wpwg-r92p-fjjh,
+-rgjp-p5j7-w36x, -mhqm-9wj8-w7r4, -7c32-79xj-j3jp and the other symlink/PAX advisories). The 18th,
+GHSA-ph3c-p786-j4rp, is fixed in 7.5.24, which narella.27 takes (`tar: ^7.5.24`). Do NOT raise
+the override to 8 — tar 8.0 is a new API (CHANGELOG "8.0 / Breaking changes": no Node streams,
+no callbacks, `Parser` is a push/next state machine, `ReadEntry` is a Response-shaped object,
+subpath exports removed, node >= 22), and a bare override forces it onto every consumer:
+- `apps/api/.../skills/github-skill-bundle.ts` pipes the GitHub tarball into `new Parser()` and
+  uses `parser.on('entry')` / `entry.resume()` / entry `data`+`end` events — all gone in 8;
+- bcrypt 5.0.1 -> `@mapbox/node-pre-gyp` 1.0.10 `lib/install.js` extracts the prebuilt binary
+  with stream-mode `tar.extract` — gone in 8 (breaks bcrypt's install in the image build);
+- `scripts/pnpm-context.mjs` (`create`), `packages/novu` CLI (`tar.x` + default import), and
+  nx-cloud 19.
+Exposure today: the api's tar parse path is the agents "import skills from GitHub" feature
+(parse-only — no extraction to disk, so the symlink-escape advisories do not apply to it; the
+PAX/framing/DoS ones do). The way out is real work, not an override: port
+github-skill-bundle.ts to the tar 8 `Parser` push/next API, give apps/api `tar: ^8` while
+scoping `@mapbox/node-pre-gyp>tar` to 7, and drop bcrypt's node-pre-gyp chain (bcrypt 6 ships
+prebuilds via node-gyp-build) so no tar 7 reaches the api image.
