@@ -45,3 +45,20 @@ package.json#pnpm), range-scoped so they only lift vulnerable versions, then
 the nvm global pnpm is 9 and must not write the lockfile). narella-mcp has its own npm
 lockfile (force-added; `.gitignore` hides package-lock.json) and `overrides`; smoke it with
 `narella-mcp/test/smoke.sh` after `npm ci`.
+
+## Held back on purpose: i18next (CVE-2026-63402 / GHSA-6jcc-5g8w-32mx, Medium)
+
+The only fix is i18next 26.3.4; we resolve 23.7.11 (apps/api, apps/worker,
+libs/application-generic, enterprise/packages/translation all ask for ^23.7). Do NOT add a
+`i18next` override to clear it — 24 and 26 break both call sites
+(`apps/api/.../content-templates.controller.ts` initiateTranslations,
+`apps/worker/.../send-message.base.ts` initiateTranslations):
+- 26.0.0 removed `interpolation.format(value, format, lng)` — both pass one (date formatting);
+- `compatibilityJSON: 'v2'` has had no effect since 24.0.0 — v2 plural keys (`key_plural`)
+  stop resolving, silently, in rendered notifications.
+The vulnerable path is `deepExtend` via `addResourceBundle(..., deep=true, overwrite=true)`;
+first-party code never calls `addResourceBundle`/`addResources` (git grep, 2026-12-01), and
+both i18next call sites run only when `NOVU_ENTERPRISE=true`, which the argocd novu chart does
+not set. Reopen if NOVU_ENTERPRISE is switched on or anything calls addResourceBundle: then the
+upgrade (format -> i18next Formatter `.use()`, translations converted to v4 plural JSON) is
+real work, not an override.
