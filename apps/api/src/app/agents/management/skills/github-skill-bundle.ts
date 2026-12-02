@@ -1,8 +1,6 @@
 import { posix } from 'node:path';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import type { UploadSkillFile } from '@novu/application-generic';
-import { Parser } from 'tar';
+import { entries, type ReadEntry } from 'tar';
 
 export type ParsedGithubUrl = {
   owner: string;
@@ -344,41 +342,115 @@ function mapGithubHttpError(res: Response, parsed: ParsedGithubUrl): Error {
 
 // ─── Streaming tar pipeline ────────────────────────────────────────────────
 
-type TarEntry = NodeJS.ReadableStream & { path: string; type?: string; size?: number };
-
 export type EntryContext = {
-  /** The raw tar entry stream. Attach `data`/`end`/`error` listeners to buffer its bytes. */
-  entry: TarEntry;
+  /** The tar entry: header fields only. Read its bytes through {@link EntryContext.read}. */
+  entry: ReadEntry;
   /** Path inside the archive's top-level directory (top-level prefix already stripped). */
   repoPath: string;
   /** Path as it appears in the archive, before stripping the top-level dir. */
   entryPath: string;
   /**
+   * Reads the entry's whole body. Must be awaited inside the callback: tar 8 skips the rest
+   * of a body once the reader moves on to the next entry. Not calling it skips the entry —
+   * tar 8 needs no `resume()`/drain.
+   */
+  read: () => Promise<Buffer>;
+  /**
    * Abort the entire stream and propagate `err` to the caller of
-   * {@link streamTarballToParser}. Use from inside `data`/`end` handlers when
-   * a per-bundle aggregate budget (e.g. byte total, entry count) is exceeded.
+   * {@link streamTarballToParser}. Use when a per-bundle aggregate budget (e.g. byte total,
+   * entry count) is exceeded.
    */
   fail: (err: Error) => void;
 };
 
 /**
- * Streams a GitHub repository tarball through `tar`'s `Parser`, invoking
- * `onEntry` for every regular file entry that passes safety checks
- * (single-top-level-dir invariant, no `..` traversal, not in `SKIP_DIR_SEGMENTS`,
- * not larger than `PER_FILE_BYTES_CAP`).
- *
- * The `onEntry` callback owns deciding whether to buffer the entry's bytes
- * (attach `data`/`end` listeners) or discard it (call `entry.resume()`).
- *
- * Network + parse are overlapped via `pipeline()` so peak memory stays bounded
- * to one in-flight entry's bytes regardless of archive size. A 30 s
- * `AbortSignal` enforces a wall-clock budget; any logical failure inside
- * `onEntry` should call `ctx.fail(err)` to abort the stream and surface `err`
- * as the rejection reason.
+ * Reads one entry's body into a `Buffer`, refusing a body shorter than its header's size.
+ * tar 8 reports a cut-off final body as a `TAR_BAD_ARCHIVE` *warning* (not an error) from
+ * `entries()`, so without this check a truncated download could yield a silently short file.
  */
-async function streamTarballToParser(parsed: ParsedGithubUrl, onEntry: (ctx: EntryContext) => void): Promise<void> {
-  let aborted: Error | null = null;
+async function readEntryBody(entry: ReadEntry): Promise<Buffer> {
+  const bytes = await entry.bytes();
+
+  if (typeof entry.size === 'number' && bytes.byteLength !== entry.size) {
+    throw new Error(`Skill bundle archive is truncated (entry ${entry.path}).`);
+  }
+
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+/**
+ * Walks the entries of a (gzipped) tar archive, invoking `onEntry` for every regular file
+ * entry that passes safety checks (single-top-level-dir invariant, no `..` traversal, not in
+ * `SKIP_DIR_SEGMENTS`, not larger than `PER_FILE_BYTES_CAP`).
+ *
+ * Uses tar 8's pull-based `entries()` reader, which decompresses gzip itself and reads input
+ * only when the next entry (or more of a body) is asked for — so peak memory stays bounded to
+ * one in-flight entry's bytes regardless of archive size, and an entry that `onEntry` does not
+ * `read()` is skipped without buffering it. `onEntry` is awaited before the next entry.
+ */
+async function walkTarEntries(
+  input: ReadableStream<Uint8Array>,
+  onEntry: (ctx: EntryContext) => Promise<void> | void,
+  state: { aborted: () => Error | null; fail: (err: Error) => void }
+): Promise<void> {
+  const { fail } = state;
   let topLevelDir: string | null = null;
+
+  for await (const entry of entries(input as never)) {
+    if (state.aborted()) break;
+
+    const isFile = entry.type === undefined || entry.type === 'File';
+    if (!isFile) continue;
+
+    const entryPath = posix.normalize(entry.path);
+
+    if (entryPath.startsWith('/') || entryPath.startsWith('..') || entryPath.includes('/../')) {
+      fail(new Error(`Skill bundle entry has unsafe path: ${entry.path}`));
+      break;
+    }
+
+    const firstSlash = entryPath.indexOf('/');
+    const entryTopDir = firstSlash === -1 ? entryPath : entryPath.slice(0, firstSlash);
+
+    if (topLevelDir === null) {
+      topLevelDir = entryTopDir;
+    } else if (entryTopDir !== topLevelDir) {
+      fail(new Error('Skill bundle archive must have a single top-level directory.'));
+      break;
+    }
+
+    if (firstSlash === -1) continue;
+
+    const repoPath = entryPath.slice(firstSlash + 1);
+    if (repoPath.length === 0) continue;
+
+    const segments = repoPath.split('/');
+    if (segments.some((seg) => SKIP_DIR_SEGMENTS.has(seg))) continue;
+
+    if (typeof entry.size === 'number' && entry.size > PER_FILE_BYTES_CAP) continue;
+
+    try {
+      await onEntry({ entry, repoPath, entryPath, read: () => readEntryBody(entry), fail });
+    } catch (err) {
+      fail(err instanceof Error ? err : new Error(String(err)));
+    }
+
+    if (state.aborted()) break;
+  }
+}
+
+/**
+ * Downloads a GitHub repository tarball and walks it with {@link walkTarEntries}.
+ *
+ * A 30 s `AbortSignal` enforces a wall-clock budget across the metadata pre-check, the
+ * download and the parse; any logical failure inside `onEntry` should call `ctx.fail(err)`
+ * to stop the walk, tear down the download, and surface `err` as the rejection reason.
+ */
+async function streamTarballToParser(
+  parsed: ParsedGithubUrl,
+  onEntry: (ctx: EntryContext) => Promise<void> | void
+): Promise<void> {
+  let aborted: Error | null = null;
 
   const controller = new AbortController();
   const fail = (err: Error) => {
@@ -409,81 +481,8 @@ async function streamTarballToParser(parsed: ParsedGithubUrl, onEntry: (ctx: Ent
       throw new Error('GitHub tarball response had no body.');
     }
 
-    const parser = new Parser();
-
-    parser.on('entry', (entry: TarEntry) => {
-      if (aborted) {
-        entry.resume();
-
-        return;
-      }
-
-      const isFile = entry.type === undefined || entry.type === 'File';
-      if (!isFile) {
-        entry.resume();
-
-        return;
-      }
-
-      const entryPath = posix.normalize(entry.path);
-
-      if (entryPath.startsWith('/') || entryPath.startsWith('..') || entryPath.includes('/../')) {
-        fail(new Error(`Skill bundle entry has unsafe path: ${entry.path}`));
-        entry.resume();
-
-        return;
-      }
-
-      const firstSlash = entryPath.indexOf('/');
-      const entryTopDir = firstSlash === -1 ? entryPath : entryPath.slice(0, firstSlash);
-
-      if (topLevelDir === null) {
-        topLevelDir = entryTopDir;
-      } else if (entryTopDir !== topLevelDir) {
-        fail(new Error('Skill bundle archive must have a single top-level directory.'));
-        entry.resume();
-
-        return;
-      }
-
-      if (firstSlash === -1) {
-        entry.resume();
-
-        return;
-      }
-
-      const repoPath = entryPath.slice(firstSlash + 1);
-      if (repoPath.length === 0) {
-        entry.resume();
-
-        return;
-      }
-
-      const segments = repoPath.split('/');
-      if (segments.some((seg) => SKIP_DIR_SEGMENTS.has(seg))) {
-        entry.resume();
-
-        return;
-      }
-
-      if (typeof entry.size === 'number' && entry.size > PER_FILE_BYTES_CAP) {
-        entry.resume();
-
-        return;
-      }
-
-      try {
-        onEntry({ entry, repoPath, entryPath, fail });
-      } catch (err) {
-        fail(err instanceof Error ? err : new Error(String(err)));
-        entry.resume();
-      }
-    });
-
-    parser.on('error', (err: Error) => fail(err));
-
     try {
-      await pipeline(Readable.fromWeb(response.body as never), parser);
+      await walkTarEntries(response.body as ReadableStream<Uint8Array>, onEntry, { aborted: () => aborted, fail });
     } catch (err) {
       if (aborted) throw aborted;
       if (err instanceof Error && err.name === 'AbortError') {
@@ -514,10 +513,9 @@ async function streamTarballToParser(parsed: ParsedGithubUrl, onEntry: (ctx: Ent
 export async function fetchAndExtractSkillBundle(parsed: ParsedGithubUrl): Promise<UploadSkillFile[]> {
   const targetSubPath = parsed.subPath.replace(/^\/+|\/+$/g, '');
   const collected: UploadSkillFile[] = [];
-  let totalBytes = 0;
-  let bundleFailed = false;
+  const budget = { totalBytes: 0 };
 
-  await streamTarballToParser(parsed, ({ entry, repoPath, fail }) => {
+  await streamTarballToParser(parsed, async ({ entry, repoPath, read, fail }) => {
     let relativePath: string;
     if (targetSubPath.length > 0) {
       if (repoPath === targetSubPath) {
@@ -525,8 +523,6 @@ export async function fetchAndExtractSkillBundle(parsed: ParsedGithubUrl): Promi
       } else if (repoPath.startsWith(`${targetSubPath}/`)) {
         relativePath = repoPath.slice(targetSubPath.length + 1);
       } else {
-        entry.resume();
-
         return;
       }
     } else {
@@ -534,46 +530,19 @@ export async function fetchAndExtractSkillBundle(parsed: ParsedGithubUrl): Promi
     }
 
     if (relativePath.length === 0) {
-      entry.resume();
-
       return;
     }
 
     if (collected.length >= MAX_SKILL_BUNDLE_ENTRIES) {
-      bundleFailed = true;
       fail(new Error(`Skill bundle exceeds the maximum of ${MAX_SKILL_BUNDLE_ENTRIES} files.`));
-      entry.resume();
 
       return;
     }
 
-    const chunks: Buffer[] = [];
-
-    entry.on('data', (chunk: Buffer) => {
-      if (bundleFailed) return;
-      totalBytes += chunk.length;
-
-      if (totalBytes > MAX_SKILL_BUNDLE_BYTES) {
-        bundleFailed = true;
-        fail(new Error(`Skill bundle exceeds the maximum size of ${MAX_SKILL_BUNDLE_BYTES} bytes.`));
-
-        return;
-      }
-
-      chunks.push(chunk);
-    });
-
-    entry.on('end', () => {
-      if (bundleFailed) return;
-      collected.push({ path: relativePath, content: Buffer.concat(chunks) });
-    });
-
-    entry.on('error', (err: Error) => {
-      if (!bundleFailed) {
-        bundleFailed = true;
-        fail(err);
-      }
-    });
+    const content = await readWithinBudget(entry, read, fail, budget);
+    if (content) {
+      collected.push({ path: relativePath, content });
+    }
   });
 
   if (collected.length === 0) {
@@ -589,6 +558,39 @@ export async function fetchAndExtractSkillBundle(parsed: ParsedGithubUrl): Promi
   }
 
   return collected;
+}
+
+/**
+ * Reads an entry's body unless it would take the request past {@link MAX_SKILL_BUNDLE_BYTES}.
+ * The header's `size` is checked BEFORE any bytes are buffered (tar 8 bodies are exactly
+ * `size` bytes, and {@link readEntryBody} refuses a short one); the post-read check is the
+ * backstop for a header without a size. Returns `null` after calling `fail` when over budget.
+ */
+async function readWithinBudget(
+  entry: ReadEntry,
+  read: () => Promise<Buffer>,
+  fail: (err: Error) => void,
+  budget: { totalBytes: number }
+): Promise<Buffer | null> {
+  const overBudget = () =>
+    fail(new Error(`Skill bundle exceeds the maximum size of ${MAX_SKILL_BUNDLE_BYTES} bytes.`));
+
+  if (typeof entry.size === 'number' && budget.totalBytes + entry.size > MAX_SKILL_BUNDLE_BYTES) {
+    overBudget();
+
+    return null;
+  }
+
+  const content = await read();
+  budget.totalBytes += content.length;
+
+  if (budget.totalBytes > MAX_SKILL_BUNDLE_BYTES) {
+    overBudget();
+
+    return null;
+  }
+
+  return content;
 }
 
 type RawTarEntry = {
@@ -644,10 +646,9 @@ export async function fetchAndDiscoverSkillBundles(
   }
 
   const candidates: RawTarEntry[] = [];
-  let totalBytes = 0;
-  let bundleFailed = false;
+  const budget = { totalBytes: 0 };
 
-  await streamTarballToParser(parsed, ({ entry, repoPath, fail }) => {
+  await streamTarballToParser(parsed, async ({ entry, repoPath, read, fail }) => {
     const segments = repoPath.split('/');
     // Keep the entry if either:
     //   1. A path segment matches one of the user-requested basenames (the actual content), OR
@@ -658,46 +659,19 @@ export async function fetchAndDiscoverSkillBundles(
     const matchesBasename = segments.some((seg) => wanted.has(seg));
 
     if (!isSkillMd && !matchesBasename) {
-      entry.resume();
-
       return;
     }
 
     if (candidates.length >= MAX_SKILL_BUNDLE_ENTRIES) {
-      bundleFailed = true;
       fail(new Error(`Skill bundle exceeds the maximum of ${MAX_SKILL_BUNDLE_ENTRIES} files.`));
-      entry.resume();
 
       return;
     }
 
-    const chunks: Buffer[] = [];
-
-    entry.on('data', (chunk: Buffer) => {
-      if (bundleFailed) return;
-      totalBytes += chunk.length;
-
-      if (totalBytes > MAX_SKILL_BUNDLE_BYTES) {
-        bundleFailed = true;
-        fail(new Error(`Skill bundle exceeds the maximum size of ${MAX_SKILL_BUNDLE_BYTES} bytes.`));
-
-        return;
-      }
-
-      chunks.push(chunk);
-    });
-
-    entry.on('end', () => {
-      if (bundleFailed) return;
-      candidates.push({ repoPath, content: Buffer.concat(chunks) });
-    });
-
-    entry.on('error', (err: Error) => {
-      if (!bundleFailed) {
-        bundleFailed = true;
-        fail(err);
-      }
-    });
+    const content = await readWithinBudget(entry, read, fail, budget);
+    if (content) {
+      candidates.push({ repoPath, content });
+    }
   });
 
   if (candidates.length === 0) {
