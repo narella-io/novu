@@ -129,16 +129,10 @@ async function buildSkillTarball(
       writeFileSync(filePath, file.content);
     }
 
+    // tar 8: `create()` with no `file` returns a web ReadableStream (no Node stream events).
     const stream = createTar({ gzip: true, cwd: tempDir }, [topDirName]);
-    const chunks: Buffer[] = [];
 
-    await new Promise<void>((resolve, reject) => {
-      stream.on('data', (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
-      stream.on('end', () => resolve());
-      stream.on('error', (err: Error) => reject(err));
-    });
-
-    return Buffer.concat(chunks);
+    return Buffer.from(await new Response(stream as unknown as BodyInit).arrayBuffer());
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }

@@ -63,23 +63,47 @@ not set. Reopen if NOVU_ENTERPRISE is switched on or anything calls addResourceB
 upgrade (format -> i18next Formatter `.use()`, translations converted to v4 plural JSON) is
 real work, not an override.
 
-## Held back on purpose: tar 8 (17 node-tar advisories, High; inventory run 1554)
+## tar 8 on apps/api, bcrypt 6 (narella.28; was "Held back on purpose: tar 8", inventory run 1555)
 
-17 of the 18 tar rows on novu-api are fixed ONLY in tar 8.0.x (GHSA-wpwg-r92p-fjjh,
--rgjp-p5j7-w36x, -mhqm-9wj8-w7r4, -7c32-79xj-j3jp and the other symlink/PAX advisories). The 18th,
-GHSA-ph3c-p786-j4rp, is fixed in 7.5.24, which narella.27 takes (`tar: ^7.5.24`). Do NOT raise
-the override to 8 — tar 8.0 is a new API (CHANGELOG "8.0 / Breaking changes": no Node streams,
-no callbacks, `Parser` is a push/next state machine, `ReadEntry` is a Response-shaped object,
-subpath exports removed, node >= 22), and a bare override forces it onto every consumer:
-- `apps/api/.../skills/github-skill-bundle.ts` pipes the GitHub tarball into `new Parser()` and
-  uses `parser.on('entry')` / `entry.resume()` / entry `data`+`end` events — all gone in 8;
-- bcrypt 5.0.1 -> `@mapbox/node-pre-gyp` 1.0.10 `lib/install.js` extracts the prebuilt binary
-  with stream-mode `tar.extract` — gone in 8 (breaks bcrypt's install in the image build);
-- `scripts/pnpm-context.mjs` (`create`), `packages/novu` CLI (`tar.x` + default import), and
-  nx-cloud 19.
-Exposure today: the api's tar parse path is the agents "import skills from GitHub" feature
-(parse-only — no extraction to disk, so the symlink-escape advisories do not apply to it; the
-PAX/framing/DoS ones do). The way out is real work, not an override: port
-github-skill-bundle.ts to the tar 8 `Parser` push/next API, give apps/api `tar: ^8` while
-scoping `@mapbox/node-pre-gyp>tar` to 7, and drop bcrypt's node-pre-gyp chain (bcrypt 6 ships
-prebuilds via node-gyp-build) so no tar 7 reaches the api image.
+17 of the 18 tar rows on novu-api (GHSA-wpwg-r92p-fjjh, -rgjp-p5j7-w36x, -mhqm-9wj8-w7r4,
+-7c32-79xj-j3jp and the other symlink/PAX advisories) are fixed ONLY in tar 8.0.x; the 18th,
+GHSA-ph3c-p786-j4rp, in 7.5.24 (narella.27). tar 8.0 is a new API (CHANGELOG "8.0 / Breaking
+changes": no Node streams or callbacks, `Parser` is a push/next state machine and does not
+decompress, `ReadEntry` is Response-shaped, subpath exports removed, node >= 22), so this was a
+port, not an override. Three parts:
+
+1. **`apps/api/.../skills/github-skill-bundle.ts`** reads the GitHub tarball with tar 8's
+   `entries(response.body)` (the README's replacement for `new Parser()` + `'entry'` events; it
+   gunzips, and pulls input only as entries/bodies are asked for, so memory stays one entry).
+   Same safety checks in the same order. Two things tar 8 does differently and the port
+   handles: an unread body is skipped (no `resume()`), and a cut-off body is only a
+   `TAR_BAD_ARCHIVE` WARNING with a short body — so `readEntryBody` refuses a body shorter than
+   its header's size (else a truncated download yields a silently short file). The byte budget
+   is now checked against the header size BEFORE buffering. First unit test for this file:
+   `github-skill-bundle.spec.ts`, real tar 8 archives through a stubbed `fetch`.
+   The e2e helper in `agents/e2e/upload-custom-skill.e2e.ts` reads `create()`'s web stream.
+2. **apps/api declares `tar: ^8.0.2`**; the override is now `tar@<8.0.0: ^7.5.24`, which lifts
+   every spec BELOW 8 to 7.5.24 and leaves the api's `^8` alone (a bare `tar:` key would force
+   the api back to 7). Stays on 7, deliberately, because they use tar 6/7's stream API and
+   none of them reaches an image: the root `tar ^7.5.21` (`scripts/pnpm-context.mjs` STREAMS
+   THE API IMAGE'S BUILD CONTEXT through tar 7 `create()` -> Node stream -> stdout; porting it
+   would change the founder's build path for no image row), the `packages/novu` CLI (imports
+   `tar` undeclared, resolves the root's 7; published CLI, not in any image), and nx-cloud
+   19.1.0 (declares exact `6.2.1`; root devDependency). 8.0.2 is the newest tar 8 that clears
+   `minimumReleaseAge` (3 days) as of 2026-12-02; 8.0.3-8.0.5 arrive with the next install
+   after their age passes.
+3. **bcrypt 5.0.1 -> 6.0.0** (apps/api and libs/testing). bcrypt 6 replaced node-pre-gyp with
+   prebuildify: prebuilt binaries for linux-x64/arm64 glibc AND musl ship inside the package
+   and `node-gyp-build` loads them, so `@mapbox/node-pre-gyp` (and its stream-mode
+   `tar.extract`) leaves the lockfile entirely. Same C++ bcrypt (6.0.0's changes: drop node
+   <= 16, prebuildify, node-addon-api 8, ES syntax). Proven before taking it: 48 passwords
+   (ascii, multi-byte, 72/73/300 chars, empty, random) hashed by 5.0.1 verify under 6.0.0 and
+   vice versa, same salt gives byte-identical hashes, `$2a$` (bcryptjs) hashes verify, wrong
+   passwords refused (430 checks, 0 failures). `auth/usecases/login/bcrypt-compat.spec.ts`
+   pins hashes made by 5.0.1 so a future bcrypt change that cannot read stored passwords goes
+   red instead of locking users out.
+
+Result: `pnpm why tar --filter ./apps/api --prod` -> tar 8.0.2 only; worker and ws have no tar;
+no `@mapbox/node-pre-gyp` anywhere in the lock. Reopen if a new api dependency pulls tar < 8
+(the `tar@<8.0.0` key would lift it to 7.5.24 and reintroduce the 17 rows) — check with that
+`pnpm why`.
