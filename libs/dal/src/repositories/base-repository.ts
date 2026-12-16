@@ -12,7 +12,7 @@ import {
   Types,
   UpdateQuery,
 } from 'mongoose';
-import { DalException } from '../shared';
+import { DalException, isTransactionUnsupportedError } from '../shared';
 
 /**
  * Merge a cursor-walking `$or` clause into `target` without dropping an existing
@@ -504,7 +504,7 @@ export class BaseRepository<T_DBModel, T_MappedEntity, T_Enforcement> {
       if (
         errorMessage.includes('replica set') ||
         errorMessage.includes('transaction') ||
-        error.codeName === 'IllegalOperation'
+        isTransactionUnsupportedError(error)
       ) {
         // MongoDB is not running in replica set mode, execute without transaction
         return await fn(null);

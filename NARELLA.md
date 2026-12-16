@@ -150,7 +150,15 @@ patches to carry):
    mongoose-compat.ts` re-adds mongoose 8's loose `FilterQuery` as a module augmentation (types
    only), because the entity types say `string` where the schemas store Date/ObjectId. A handful
    of untyped filter literals passed straight to a Model are cast to it.
-5. `MONGODB-CR` left the `AuthMechanism` union (driver 7 removed it; servers dropped it in 4.0).
+5. **Transactions on a standalone mongod** (the Narella deployment has no replica set, so this is
+   the production path). The repositories' `withTransaction` re-runs the work without a session
+   when the server refuses the transaction. Driver 7 re-throws that refusal (code 20) as a new
+   error, "This MongoDB deployment does not support retryable writes...", with no `code` /
+   `codeName`, so the old checks missed it and every transactional endpoint returned 500
+   (agents, integrations, subscriber/topic/workflow deletes, snooze). `shared/
+   transaction-support.ts` `isTransactionUnsupportedError` recognises both shapes. Found only by
+   running the api e2e suite against a real standalone MongoDB.
+6. `MONGODB-CR` left the `AuthMechanism` union (driver 7 removed it; servers dropped it in 4.0).
    Driver 7.8+ also ignores `timeoutMS` (not used here) and no longer defaults cursor `batchSize`
    to 1000 (every cursor in libs/dal sets one).
 Collection names were compared model-by-model between mongoose 8 and 9 (9.0 changed

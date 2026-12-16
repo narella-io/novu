@@ -11,7 +11,7 @@ import {
   Types,
   UpdateQuery,
 } from 'mongoose';
-import { DalException } from '../shared';
+import { DalException, isTransactionUnsupportedError } from '../shared';
 import {
   convertObjectIds,
   convertSelectToProjection,
@@ -548,8 +548,7 @@ export class BaseRepositoryV2<T_DBModel, T_MappedEntity, T_Enforcement> {
         return fn(txnSession);
       });
     } catch (error) {
-      const errorMessage = (error as Error)?.message || '';
-      if (errorMessage.includes('Transaction numbers are only allowed on')) {
+      if (isTransactionUnsupportedError(error)) {
         return fn(null);
       }
 
