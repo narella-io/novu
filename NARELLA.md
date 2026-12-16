@@ -127,13 +127,21 @@ CVE-2026-126837 / GHSA-qmhq-mh7j-xr7c (Critical): vulnerable `>=3.3.3 <7.8.0`, o
 - The stale overrides `mongodb@>=4.0.0 <5.0.0`, `mongoose@>=8.0.0 <9.0.0` and
   `@langchain/langgraph-checkpoint-mongodb@<1.3.1` are gone (nothing declares those ranges).
 
-**STILL OPEN: mongodb 6.8.0 <- @pulsecron/pulse 1.6.8** (libs/application-generic; api, worker,
-ws). Pulse declares `mongodb ^6.5.0`, 1.6.8 (2025-03) is its last release, so there is no honest
-way to put it on driver 7 and no override was added. Nothing in the fork instantiates it:
-`CronModule` / `PulseCronService` are imported only by enterprise code, so the copy is loaded
-(top-level import in cron.module.ts) but never opens a connection, and if it ever ran it is handed
-mongoose's own `Db` (now driver 7) rather than connecting itself. The row stays on the inventory
-until pulse is removed from the fork, replaced, or overridden by decision.
+**@pulsecron/pulse is REMOVED from the fork** (it was the last vulnerable copy: mongodb 6.8.0 /
+bson 6.8.0 in api, worker, ws). Pulse 1.6.8 declares `mongodb ^6.5.0` and is its last release
+(2025-03), so it could not honestly be put on driver 7. Nothing in the fork instantiated it:
+`CronModule` / `PulseCronService` were imported only by enterprise code this fork does not have.
+Divergence from upstream, to re-apply on every upgrade cherry-pick:
+- deleted `libs/application-generic/src/modules/cron.module.ts` and the whole
+  `libs/application-generic/src/services/cron/` directory (cron.service, cron.types,
+  cron.constants, pulse-cron.service, index);
+- removed their two `export *` lines (`modules/index.ts`, `services/index.ts`) and the
+  `@pulsecron/pulse` dependency of libs/application-generic.
+`JobCronNameEnum` (packages/shared) and MetricsService's cron gauge are untouched. If upstream
+starts using CronModule in community code (or enterprise source is ever built here), it needs a
+scheduler that supports driver 7 -- do not restore pulse 1.6.8.
+After this the lock holds exactly: mongoose 9.13.6, mongodb 7.9.1 (mongoose) and 7.10.0
+(better-auth adapter, langgraph checkpoint), bson 7.3.4. Nothing below 7.8.0, no bson 6.
 
 What mongoose 9 changed in the code (upstream Novu is still on mongoose 8, so these are fork
 patches to carry):
