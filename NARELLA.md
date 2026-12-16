@@ -108,21 +108,50 @@ no `@mapbox/node-pre-gyp` anywhere in the lock. Reopen if a new api dependency p
 (the `tar@<8.0.0` key would lift it to 7.5.24 and reintroduce the 17 rows) — check with that
 `pnpm why`.
 
-## Held back on purpose: mongodb driver (CVE-2026-126837 / GHSA-qmhq-mh7j-xr7c, Critical)
+## mongoose 9 / mongodb driver 7 (narella.30; was "Held back on purpose: mongodb driver")
 
-Vulnerable range is `>=3.3.3 <7.8.0`; the only fixed release is 7.8.0. There is no 6.x backport:
-6.22.0 (2026-11-02) only makes `timeoutMS` a no-op (CVE-2026-119179), and its release notes do not
-mention the SRV fix. The lock holds three copies, all 6.x (checked 2026-12-16, narella.29):
-- 6.20.0 <- mongoose 8.24.8 (`~6.20.0`; every 8.x up to 8.24.15 pins the same) <- libs/dal,
-  enterprise auth/billing. api, worker, ws.
-- 6.21.0 <- better-auth / @better-auth/mongo-adapter and @langchain/langgraph-checkpoint-mongodb
-  1.3.4. api, worker.
-- 6.8.0 <- @pulsecron/pulse 1.6.8. api, worker, ws.
-Do NOT add a `mongodb: ^7.8.0` override to clear it: that puts driver 7 (bson 7) under mongoose 8,
-which mongoose does not support. The supported route is mongoose 9 (`mongodb ~7.9`), a major
-upgrade of libs/dal that needs its own change and a run against a real MongoDB.
-Exposure: the flaw is in SRV lookup, so only `mongodb+srv://` connection strings are affected
-("Applications using mongodb:// connection strings are not impacted" -- the advisory). The Narella
-deployment's MONGO_URL is `mongodb://...@novu-mongo.novu.svc...` (argocd base/novu
-external-secrets.yaml). Reopen if MONGO_URL ever becomes `mongodb+srv://`, or when mongoose 8
-ships a driver with the fix.
+CVE-2026-126837 / GHSA-qmhq-mh7j-xr7c (Critical): vulnerable `>=3.3.3 <7.8.0`, only fix 7.8.0, no
+6.x backport. Forcing driver 7 under mongoose 8 is unsupported, so this was the mongoose major:
+- mongoose 8.24.8 -> 9.13.6 (libs/dal, enterprise auth/billing) => mongodb 6.20.0 -> 7.9.1, bson
+  6.10.4 -> 7.3.4. api, worker, ws.
+- @langchain/langgraph-checkpoint-mongodb 1.3.4 -> 2.0.0 (declares `mongodb ^7.8.0`; needs
+  @langchain/langgraph-checkpoint ^1.2.0, now 1.2.3) and better-auth's mongo adapter (peer
+  `^6.0.0 || ^7.0.0`, no override needed) => mongodb 6.21.0 -> 7.10.0. api, worker. Both are
+  reached only through enterprise packages whose source this fork does not have
+  (`enterprise/packages/*/src` are dangling symlinks into the private submodule), so nothing in
+  the fork exercises them; if enterprise source is ever built here, langgraph-checkpoint 1.5.0's
+  write-ordering notes apply.
+- Driver 7 supports MongoDB server 4.4 - 9.0 (`MIN/MAX_SUPPORTED_SERVER_VERSION` in
+  mongodb/lib/cmap/wire_protocol/constants.js); the deployment runs mongo:8.0.32. Needs Node
+  >= 20.19 (images are node 22.22).
+- The stale overrides `mongodb@>=4.0.0 <5.0.0`, `mongoose@>=8.0.0 <9.0.0` and
+  `@langchain/langgraph-checkpoint-mongodb@<1.3.1` are gone (nothing declares those ranges).
+
+**STILL OPEN: mongodb 6.8.0 <- @pulsecron/pulse 1.6.8** (libs/application-generic; api, worker,
+ws). Pulse declares `mongodb ^6.5.0`, 1.6.8 (2025-03) is its last release, so there is no honest
+way to put it on driver 7 and no override was added. Nothing in the fork instantiates it:
+`CronModule` / `PulseCronService` are imported only by enterprise code, so the copy is loaded
+(top-level import in cron.module.ts) but never opens a connection, and if it ever ran it is handed
+mongoose's own `Db` (now driver 7) rather than connecting itself. The row stays on the inventory
+until pulse is removed from the fork, replaced, or overridden by decision.
+
+What mongoose 9 changed in the code (upstream Novu is still on mongoose 8, so these are fork
+patches to carry):
+1. **Pre hooks lost `next()`** -- `preferences.schema.ts` `pre('save')` / `pre('insertMany')`
+   called it and would have thrown on every preference write; `insertMany` now gets the docs as
+   its first argument.
+2. **Update pipelines throw by default** -- `mongoose.set('updatePipeline', true)` in
+   `dal.service.ts` keeps mongoose 8's behaviour (EnvironmentRepository.updateApiRateLimits and
+   the worker's ProcessUnsnoozeJob pass an array as the update).
+3. **`new: true` warns on every call** (`process.emitWarning`, not once) -- call sites use
+   `returnDocument: 'after'`; both base repositories translate a legacy `new` and never forward it
+   (`new: false` alongside `returnDocument: 'after'` would win and return the OLD document).
+4. **`FilterQuery` was renamed `QueryFilter` and made strict** -- `libs/dal/src/types/
+   mongoose-compat.ts` re-adds mongoose 8's loose `FilterQuery` as a module augmentation (types
+   only), because the entity types say `string` where the schemas store Date/ObjectId. A handful
+   of untyped filter literals passed straight to a Model are cast to it.
+5. `MONGODB-CR` left the `AuthMechanism` union (driver 7 removed it; servers dropped it in 4.0).
+   Driver 7.8+ also ignores `timeoutMS` (not used here) and no longer defaults cursor `batchSize`
+   to 1000 (every cursor in libs/dal sets one).
+Collection names were compared model-by-model between mongoose 8 and 9 (9.0 changed
+pluralization): all 42 are identical.

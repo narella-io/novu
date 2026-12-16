@@ -32,7 +32,7 @@ export class UpdateTopicUseCase {
           name: command.name,
         },
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
 
     return mapTopicEntityToDto(updatedTopic!);

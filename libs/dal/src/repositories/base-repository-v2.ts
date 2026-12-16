@@ -394,12 +394,18 @@ export class BaseRepositoryV2<T_DBModel, T_MappedEntity, T_Enforcement> {
     update: UpdateQuery<T_DBModel>,
     options: QueryOptions<T_DBModel> & { session?: ClientSession | null } = {}
   ): Promise<T_MappedEntity | null> {
-    const { session, ...updateOptions } = options;
+    /*
+     * Mongoose 9 deprecates `new` in favour of `returnDocument` and prints a process warning on
+     * EVERY call that passes it, so translate here: `returnDocument` wins, a caller's legacy
+     * `new: true` still means 'after', and the default stays 'before'. `new` itself must not reach
+     * mongoose: it would override `returnDocument`.
+     */
+    const { session, new: legacyNew, returnDocument, ...updateOptions } = options;
 
     const data = await this.MongooseModel.findOneAndUpdate(query, update, {
       ...updateOptions,
       upsert: updateOptions.upsert || false,
-      new: updateOptions.new || false,
+      returnDocument: returnDocument ?? (legacyNew ? 'after' : 'before'),
       ...(session && { session }),
     }).lean();
 
@@ -515,7 +521,7 @@ export class BaseRepositoryV2<T_DBModel, T_MappedEntity, T_Enforcement> {
   async upsert(query: FilterQuery<T_DBModel> & T_Enforcement, data: FilterQuery<T_DBModel> & T_Enforcement) {
     return this.MongooseModel.findOneAndUpdate(query, data, {
       upsert: true,
-      new: true,
+      returnDocument: 'after',
       includeResultMetadata: true,
     });
   }

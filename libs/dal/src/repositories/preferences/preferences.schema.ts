@@ -113,22 +113,22 @@ function generateContextKeysHash(contextKeys: string[] | undefined): string {
   return createHash('sha256').update(JSON.stringify(sorted)).digest('hex').substring(0, 16);
 }
 
-preferencesSchema.pre('save', function (next) {
+/*
+ * Mongoose 9: pre middleware no longer receives `next()` (calling it throws "next is not a
+ * function"), and `pre('insertMany')` receives the docs as its FIRST argument.
+ */
+preferencesSchema.pre('save', function () {
   if (shouldApplyContextKeysHash(this.type)) {
     this.contextKeysHash = generateContextKeysHash(this.contextKeys);
   }
-
-  next();
 });
 
-preferencesSchema.pre('insertMany', (next, docs: PreferencesDBModel[]) => {
-  for (const doc of docs) {
+preferencesSchema.pre('insertMany', (docs: PreferencesDBModel | PreferencesDBModel[]) => {
+  for (const doc of Array.isArray(docs) ? docs : [docs]) {
     if (shouldApplyContextKeysHash(doc.type)) {
       doc.contextKeysHash = generateContextKeysHash(doc.contextKeys);
     }
   }
-
-  next();
 });
 
 // Subscriber Global Preferences

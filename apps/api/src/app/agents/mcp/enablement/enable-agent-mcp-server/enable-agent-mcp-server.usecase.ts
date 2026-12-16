@@ -150,7 +150,7 @@ export class EnableAgentMcpServer {
         },
         $unset: { lastError: 1 },
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
 
     if (!updated) {

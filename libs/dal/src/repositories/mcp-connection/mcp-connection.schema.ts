@@ -224,8 +224,9 @@ const mcpConnectionSchema = new Schema<McpConnectionDBModel>(
       // an enablement row; `environment` rows MUST NOT. Enforced at write
       // time by Mongoose so a buggy caller can't persist a malformed shape.
       validate: {
-        validator(this: McpConnectionDBModel, value: unknown) {
-          if (this.scope === 'environment') return value == null;
+        // Mongoose 9 types a validator's `this` as document-or-Query; these run on save/create.
+        validator(this: unknown, value: unknown) {
+          if ((this as McpConnectionDBModel).scope === 'environment') return value == null;
 
           return value != null;
         },
@@ -242,8 +243,8 @@ const mcpConnectionSchema = new Schema<McpConnectionDBModel>(
       // partial subscriber-uniqueness index below only applies where it's
       // semantically meaningful.
       validate: {
-        validator(this: McpConnectionDBModel, value: unknown) {
-          if (this.scope === 'subscriber') return value != null;
+        validator(this: unknown, value: unknown) {
+          if ((this as McpConnectionDBModel).scope === 'subscriber') return value != null;
 
           return value == null;
         },

@@ -41,7 +41,7 @@ export class UpdateChannelEndpoint {
         endpoint: command.endpoint,
       },
       {
-        new: true,
+        returnDocument: 'after',
       }
     );
 
