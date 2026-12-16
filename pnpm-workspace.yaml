@@ -74,7 +74,10 @@ overrides:
   form-data@>=3.0.0 <3.0.5: ^3.0.5
   form-data@>=4.0.0 <4.0.6: ^4.0.6
   vite@<4.5.10: ^4.5.10
-  vite@>=5.0.0 <7.0.0: ^6.4.5
+  # narella.29: CVE-2026-140097 / GHSA-p4f5-76q4-ffq7 (Critical, dev-server RCE), fixed in 6.4.6.
+  # The advisory covers >=4.0.0 <6.4.6, so a vite 4 copy would be vulnerable too: the lock must
+  # keep exactly one vite (6.x). `vite@<4.5.10` above only matches specs wholly below 4.5.10.
+  vite@>=5.0.0 <7.0.0: ^6.4.6
   node-forge: ^1.4.4
   # narella.27 (GHSA-37g9-w4hg-h9qr): whole-major selectors, because pnpm applies `pkg@range`
   # only where the DECLARED spec is a subset of range, and @slack/socket-mode etc. declare `^8`.
@@ -180,7 +183,9 @@ overrides:
   # (bare key). Replaces the old `websocket-driver@<0.7.5` floor: with both present the lock
   # stayed on 0.7.5 (observed 2026-12-02), so the old one must stay gone. 0.8.0's one behaviour change is that
   # draft-75/76 handshakes are off by default -- Firebase RTDB speaks RFC 6455.
-  websocket-driver: ^0.8.1
+  # narella.29: floor raised to 0.8.3 (maxLength enforced on every buffering path). A caret floor
+  # the lock already satisfies changes nothing on install, which is why narella.27 stayed on 0.8.2.
+  websocket-driver: ^0.8.3
   # narella.27: GHSA-6jpm-p5cq-9q44 (sourcemap sourcesContent leak), fixed in 5.51.3.
   terser@>=5.0.0 <6.0.0: ^5.51.3
   # narella (2026-12): CVE-2026-137199 / GHSA-ghv9-86vm-4v8m (Critical) — cmd.exe batch-file

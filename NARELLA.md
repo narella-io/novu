@@ -107,3 +107,22 @@ Result: `pnpm why tar --filter ./apps/api --prod` -> tar 8.0.2 only; worker and 
 no `@mapbox/node-pre-gyp` anywhere in the lock. Reopen if a new api dependency pulls tar < 8
 (the `tar@<8.0.0` key would lift it to 7.5.24 and reintroduce the 17 rows) — check with that
 `pnpm why`.
+
+## Held back on purpose: mongodb driver (CVE-2026-126837 / GHSA-qmhq-mh7j-xr7c, Critical)
+
+Vulnerable range is `>=3.3.3 <7.8.0`; the only fixed release is 7.8.0. There is no 6.x backport:
+6.22.0 (2026-11-02) only makes `timeoutMS` a no-op (CVE-2026-119179), and its release notes do not
+mention the SRV fix. The lock holds three copies, all 6.x (checked 2026-12-16, narella.29):
+- 6.20.0 <- mongoose 8.24.8 (`~6.20.0`; every 8.x up to 8.24.15 pins the same) <- libs/dal,
+  enterprise auth/billing. api, worker, ws.
+- 6.21.0 <- better-auth / @better-auth/mongo-adapter and @langchain/langgraph-checkpoint-mongodb
+  1.3.4. api, worker.
+- 6.8.0 <- @pulsecron/pulse 1.6.8. api, worker, ws.
+Do NOT add a `mongodb: ^7.8.0` override to clear it: that puts driver 7 (bson 7) under mongoose 8,
+which mongoose does not support. The supported route is mongoose 9 (`mongodb ~7.9`), a major
+upgrade of libs/dal that needs its own change and a run against a real MongoDB.
+Exposure: the flaw is in SRV lookup, so only `mongodb+srv://` connection strings are affected
+("Applications using mongodb:// connection strings are not impacted" -- the advisory). The Narella
+deployment's MONGO_URL is `mongodb://...@novu-mongo.novu.svc...` (argocd base/novu
+external-secrets.yaml). Reopen if MONGO_URL ever becomes `mongodb+srv://`, or when mongoose 8
+ships a driver with the fix.
