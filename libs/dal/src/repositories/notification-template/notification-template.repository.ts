@@ -182,7 +182,7 @@ export class NotificationTemplateRepository extends BaseRepository<
         _environmentId: environmentId,
         'triggers.identifier': triggerIdentifier,
         $or: [{ lastTriggeredAt: null }, { lastTriggeredAt: previousLastTriggeredAt }],
-      },
+      } as FilterQuery<NotificationTemplateDBModel>,
       {
         $set: {
           lastTriggeredAt,
@@ -211,7 +211,7 @@ export class NotificationTemplateRepository extends BaseRepository<
           _lastPublishedBy: userId,
         },
       },
-      { session, new: true }
+      { session, returnDocument: 'after' }
     );
 
     return this.mapEntity(item);

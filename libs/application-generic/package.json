@@ -70,7 +70,6 @@
     "@opentelemetry/sdk-trace-base": "2.11.0",
     "@opentelemetry/sdk-trace-node": "2.11.0",
     "@opentelemetry/semantic-conventions": "1.39.0",
-    "@pulsecron/pulse": "1.6.8",
     "@segment/analytics-node": "^1.1.4",
     "@sentry/node": "^10.63.0",
     "@team-plain/typescript-sdk": "5.8.0",

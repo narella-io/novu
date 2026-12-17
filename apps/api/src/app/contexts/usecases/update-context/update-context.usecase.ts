@@ -25,7 +25,7 @@ export class UpdateContext {
     const updatedContext = await this.contextRepository.findOneAndUpdate(
       query,
       { $set: { data: command.data } },
-      { new: true }
+      { returnDocument: 'after' }
     );
 
     // biome-ignore lint/style/noNonNullAssertion: we know it exists since we found it

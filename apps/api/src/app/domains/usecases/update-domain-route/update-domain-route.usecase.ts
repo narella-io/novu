@@ -76,7 +76,7 @@ export class UpdateDomainRoute {
         },
         ...(nextType === DomainRouteTypeEnum.WEBHOOK ? { $unset: { destination: '' } } : {}),
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
 
     if (!updated) {

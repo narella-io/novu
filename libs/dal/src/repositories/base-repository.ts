@@ -12,7 +12,7 @@ import {
   Types,
   UpdateQuery,
 } from 'mongoose';
-import { DalException } from '../shared';
+import { DalException, isTransactionUnsupportedError } from '../shared';
 
 /**
  * Merge a cursor-walking `$or` clause into `target` without dropping an existing
@@ -180,12 +180,18 @@ export class BaseRepository<T_DBModel, T_MappedEntity, T_Enforcement> {
     update: UpdateQuery<T_DBModel>,
     options: QueryOptions<T_DBModel> & { session?: ClientSession | null } = {}
   ): Promise<T_MappedEntity | null> {
-    const { session, ...updateOptions } = options;
+    /*
+     * Mongoose 9 deprecates `new` in favour of `returnDocument` and prints a process warning on
+     * EVERY call that passes it, so translate here: `returnDocument` wins, a caller's legacy
+     * `new: true` still means 'after', and the default stays 'before'. `new` itself must not reach
+     * mongoose: it would override `returnDocument`.
+     */
+    const { session, new: legacyNew, returnDocument, ...updateOptions } = options;
 
     const data = await this.MongooseModel.findOneAndUpdate(query, update, {
       ...updateOptions,
       upsert: updateOptions.upsert || false,
-      new: updateOptions.new || false,
+      returnDocument: returnDocument ?? (legacyNew ? 'after' : 'before'),
       ...(session && { session }),
     });
 
@@ -453,7 +459,7 @@ export class BaseRepository<T_DBModel, T_MappedEntity, T_Enforcement> {
 
   async upsertMany(data: (FilterQuery<T_DBModel> & T_Enforcement)[]) {
     const promises = data.map((entry) =>
-      this.MongooseModel.findOneAndUpdate(entry, entry, { upsert: true, new: true })
+      this.MongooseModel.findOneAndUpdate(entry, entry, { upsert: true, returnDocument: 'after' })
     );
 
     return await Promise.all(promises);
@@ -462,7 +468,7 @@ export class BaseRepository<T_DBModel, T_MappedEntity, T_Enforcement> {
   async upsert(query: FilterQuery<T_DBModel> & T_Enforcement, data: FilterQuery<T_DBModel> & T_Enforcement) {
     return await this.MongooseModel.findOneAndUpdate(query, data, {
       upsert: true,
-      new: true,
+      returnDocument: 'after',
       includeResultMetadata: true,
     });
   }
@@ -498,7 +504,7 @@ export class BaseRepository<T_DBModel, T_MappedEntity, T_Enforcement> {
       if (
         errorMessage.includes('replica set') ||
         errorMessage.includes('transaction') ||
-        error.codeName === 'IllegalOperation'
+        isTransactionUnsupportedError(error)
       ) {
         // MongoDB is not running in replica set mode, execute without transaction
         return await fn(null);

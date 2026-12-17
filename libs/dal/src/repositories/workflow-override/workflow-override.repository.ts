@@ -1,4 +1,5 @@
 import { IWorkflowOverride } from '@novu/shared';
+import { FilterQuery } from 'mongoose';
 import { SoftDeleteModel } from 'mongoose-delete';
 import { EnforceEnvId } from '../../types';
 import { BaseRepository } from '../base-repository';
@@ -22,7 +23,7 @@ export class WorkflowOverrideRepository extends BaseRepository<
       _environmentId: query.environmentId,
     };
 
-    const response = await this.MongooseModel.find(requestQuery)
+    const response = await this.MongooseModel.find(requestQuery as FilterQuery<WorkflowOverrideDBModel>)
       .read('secondaryPreferred')
       .skip(options.skip || 0)
       .limit(options.limit || 10)

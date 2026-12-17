@@ -33,7 +33,7 @@ export class UpdateDomain {
         _organizationId: command.organizationId,
       },
       { $set: { data: command.data } },
-      { new: true }
+      { returnDocument: 'after' }
     );
 
     if (!updated) {

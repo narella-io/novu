@@ -1,3 +1,5 @@
+import './mongoose-compat';
+
 export type { FilterQuery } from 'mongoose';
 export { ClientSession, Schema, Types } from 'mongoose';
 export * from './auth';

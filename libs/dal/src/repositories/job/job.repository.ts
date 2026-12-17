@@ -7,7 +7,7 @@ import {
   StepTypeEnum,
 } from '@novu/shared';
 import { sub } from 'date-fns';
-import { ProjectionType } from 'mongoose';
+import { FilterQuery, ProjectionType } from 'mongoose';
 import { DalException } from '../../shared';
 import type { EnforceEnvOrOrgIds } from '../../types';
 import { BaseRepository } from '../base-repository';
@@ -59,19 +59,25 @@ export class JobRepository extends BaseRepository<JobDBModel, JobEntity, Enforce
     status: JobStatusEnum,
     deliveryLifecycleState?: DeliveryLifecycleState
   ): Promise<JobEntity | null> {
-    return this.MongooseModel.findOneAndUpdate(
+    /*
+     * Mongoose 9: returning the Query itself as `Promise<JobEntity | null>` makes tsc unwrap the
+     * thenable against JobEntity ("Type instantiation is excessively deep"). Same call, awaited.
+     */
+    const job: unknown = await this.MongooseModel.findOneAndUpdate(
       {
         _environmentId: environmentId,
         _id: jobId,
-      },
+      } as FilterQuery<JobDBModel>,
       {
         $set: {
           status,
           deliveryLifecycleState,
         },
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
+
+    return job as JobEntity | null;
   }
 
   public async setError(organizationId: string, jobId: string, error: any): Promise<void> {
@@ -79,7 +85,7 @@ export class JobRepository extends BaseRepository<JobDBModel, JobEntity, Enforce
       {
         _organizationId: this.convertStringToObjectId(organizationId),
         _id: this.convertStringToObjectId(jobId),
-      },
+      } as FilterQuery<JobDBModel>,
       {
         $set: {
           error,

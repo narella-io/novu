@@ -130,7 +130,7 @@ export class AgentIntegrationRepository extends BaseRepositoryV2<
         disconnectedAt: { $ne: null },
       },
       { $set: { disconnectedAt: null, connectedAt: null } },
-      { new: true, session }
+      { returnDocument: 'after', session }
     );
 
     if (revived) {

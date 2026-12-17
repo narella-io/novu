@@ -244,7 +244,7 @@ export class McpOAuthCallback {
         $set: { 'oauthState.callbackClaimedAt': new Date() },
         $unset: { lastError: 1 },
       },
-      { new: true }
+      { returnDocument: 'after' }
     );
 
     if (claimed) {

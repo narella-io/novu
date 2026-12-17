@@ -26,7 +26,7 @@ export class UpdateChannelConnection {
         auth: encryptChannelConnectionAuth(command.auth),
       },
       {
-        new: true,
+        returnDocument: 'after',
       }
     );
 

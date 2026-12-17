@@ -6,6 +6,15 @@ const MONGODB_CONTEXT = '[@novu/dal]';
 
 export { mongoose };
 
+/*
+ * Narella fork, mongoose 9: update pipelines (an ARRAY as the update argument) throw
+ * "Cannot pass an array to query updates unless the `updatePipeline` option is set" unless this is
+ * on. Mongoose 8 allowed them, and two call sites depend on it (EnvironmentRepository
+ * .updateApiRateLimits, the worker's ProcessUnsnoozeJob), so keep mongoose 8's behaviour globally
+ * rather than per call: enterprise code this fork cannot see goes through the same repositories.
+ */
+mongoose.set('updatePipeline', true);
+
 export class DalService {
   connection: Connection;
 
